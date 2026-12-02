@@ -1,8 +1,8 @@
 diff --git a/src/LASRapi/api.h b/src/LASRapi/api.h
-index 30a26d2f..a9b4dfbb 100644
+index ede431e1..09cd0149 100644
 --- a/src/LASRapi/api.h
 +++ b/src/LASRapi/api.h
-@@ -11,6 +11,10 @@
+@@ -12,6 +12,10 @@
  
  #ifdef _OPENMP
  #include <omp.h>
@@ -14,7 +14,7 @@ index 30a26d2f..a9b4dfbb 100644
  #define omp_get_num_threads() 1
  #define omp_get_thread_num() 0
 diff --git a/src/LASRcore/Grid.cpp b/src/LASRcore/Grid.cpp
-index 3371d6c0..6b27f9d4 100644
+index a52e53ec..8fcb71c3 100644
 --- a/src/LASRcore/Grid.cpp
 +++ b/src/LASRcore/Grid.cpp
 @@ -31,7 +31,7 @@ Grid::Grid(double xmin, double ymin, double xmax, double ymax, double res)
@@ -81,10 +81,10 @@ index bd5d615e..e14df5b1 100644
      if (progress->interrupted()) continue;
  
 diff --git a/src/LASRstages/localmaximum.cpp b/src/LASRstages/localmaximum.cpp
-index 9e11d307..a63cf84b 100644
+index 45775291..c4617286 100644
 --- a/src/LASRstages/localmaximum.cpp
 +++ b/src/LASRstages/localmaximum.cpp
-@@ -129,7 +129,7 @@ bool LASRlocalmaximum::process(PointCloud*& las)
+@@ -173,7 +173,7 @@ bool LASRlocalmaximum::process(PointCloud*& las)
  
  
    #pragma omp parallel for num_threads(ncpu)
@@ -94,64 +94,30 @@ index 9e11d307..a63cf84b 100644
      if (progress->interrupted()) continue;
  
 diff --git a/src/LASRstages/nnmetrics.cpp b/src/LASRstages/nnmetrics.cpp
-index ac34058b..3085a026 100644
+index d0e11900..62d2ed2f 100644
 --- a/src/LASRstages/nnmetrics.cpp
 +++ b/src/LASRstages/nnmetrics.cpp
-@@ -58,8 +58,10 @@ bool LASRnnmetrics::process(PointCloud*& las)
-   if (verbose) print("Building KDtree spatial index\n");
-   las->build_kdtree();
- 
--  #pragma omp parallel for num_threads(ncpu) firstprivate(metrics)
+@@ -64,7 +64,7 @@ bool LASRnnmetrics::process(PointCloud*& las)
+   MetricManager metrics = this->metrics;
+   
+   #pragma omp parallel for num_threads(ncpu) firstprivate(metrics)
 -  for (size_t i = 0 ; i < maxima.size() ; i++)
-+  MetricManager local_metrics = metrics; // MSVC rejects class members in OpenMP data-sharing clauses
-+
-+  #pragma omp parallel for num_threads(ncpu) firstprivate(local_metrics)
 +  for (int64_t i = 0 ; i < (int64_t)maxima.size() ; i++)
    {
      if (progress->interrupted()) continue;
  
-@@ -80,10 +82,10 @@ bool LASRnnmetrics::process(PointCloud*& las)
-     }
- 
-     PointXYZAttrs pt(p.x, p.y, p.z);
--    pt.vals.reserve(metrics.size());
--    for (int i = 0 ; i < metrics.size() ; i++)
-+    pt.vals.reserve(local_metrics.size());
-+    for (int i = 0 ; i < local_metrics.size() ; i++)
-     {
--      float val = metrics.get_metric(i, pts);
-+      float val = local_metrics.get_metric(i, pts);
-       pt.vals.push_back(val);
-     }
- 
 diff --git a/src/LASRstages/rasterize.cpp b/src/LASRstages/rasterize.cpp
-index 5633b583..477baaba 100644
+index 9ec270b2..645e2334 100644
 --- a/src/LASRstages/rasterize.cpp
 +++ b/src/LASRstages/rasterize.cpp
-@@ -155,8 +155,10 @@ bool LASRrasterize::process(PointCloud*& las)
-   // Next calls, all touch a different cell and are thus thread safe
-   raster.set_value(0, NA_F32_RASTER, 1);
- 
--  #pragma omp parallel for num_threads(ncpu) firstprivate(metric_engine)
+@@ -161,7 +161,7 @@ bool LASRrasterize::process(PointCloud*& las)
+   MetricManager metric_engine = this->metric_engine;
+   
+   #pragma omp parallel for num_threads(ncpu) firstprivate(metric_engine)
 -  for (size_t i = 0; i < n; ++i)
-+  MetricManager local_metric_engine = metric_engine; // MSVC rejects class members in OpenMP data-sharing clauses
-+
-+  #pragma omp parallel for num_threads(ncpu) firstprivate(local_metric_engine)
 +  for (int64_t i = 0; i < (int64_t)n; ++i)
    {
      if (progress->interrupted()) continue;
- 
-@@ -164,9 +166,9 @@ bool LASRrasterize::process(PointCloud*& las)
-     int cell = keys[i];
-     las->query(*intervals[i], pts, &pointfilter);
- 
--    for (int i = 0 ; i < metric_engine.size() ; i++)
-+    for (int i = 0 ; i < local_metric_engine.size() ; i++)
-     {
--      float val = metric_engine.get_metric(i, pts);
-+      float val = local_metric_engine.get_metric(i, pts);
-       raster.set_value(cell, val, i+1);
-     }
  
 diff --git a/src/LASRstages/sor.cpp b/src/LASRstages/sor.cpp
 index 088d3128..43b23710 100644
@@ -214,18 +180,6 @@ index f73b9b0b..bd5bf6f3 100644
    {
      if (!success) continue;
      std::string file = files[i].string();
-diff --git a/src/vendor/LASzip/mydefs.hpp b/src/vendor/LASzip/mydefs.hpp
-index 6fda5105..d7684286 100644
---- a/src/vendor/LASzip/mydefs.hpp
-+++ b/src/vendor/LASzip/mydefs.hpp
-@@ -265,7 +265,6 @@ inline void ENDIAN_SWAP_64(const U8* from, U8* to)
- }
- 
- #if defined(_MSC_VER)
--#include <windows.h>
- wchar_t* UTF8toUTF16(const char* utf8);
- #endif
- 
 diff --git a/src/vendor/geophoton/chm_prep.cpp b/src/vendor/geophoton/chm_prep.cpp
 index 21941628..ebe641dd 100644
 --- a/src/vendor/geophoton/chm_prep.cpp

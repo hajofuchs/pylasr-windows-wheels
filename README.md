@@ -37,7 +37,7 @@ example, `+gdal313` means the wheel needs `gdal313.dll` (GDAL 3.13.x).
 
 | Component | Version |
 |---|---|
-| lasR | 0.21.4, commit [`b17d396`](https://github.com/r-lidar/lasR/commit/b17d396966acde06f59a0970fb843a318324391a) (submodule `lasR/`) |
+| lasR | 0.22.0, commit [`333b014`](https://github.com/r-lidar/lasR/commit/333b014a83121a3500053153e14cf249aaac43bd) on `main` (submodule `lasR/`) |
 | Compiler | MSVC 14.44 (Visual Studio 2022 Build Tools) |
 | OpenMP runtime | `vcomp140.dll` (MSVC, OpenMP 2.0, redistributable) |
 | Build tools | see [`build/build-constraints.txt`](build/build-constraints.txt) (setuptools, cmake, pybind11) |
@@ -46,22 +46,26 @@ example, `+gdal313` means the wheel needs `gdal313.dll` (GDAL 3.13.x).
 Each wheel has a `<wheel>.json` file next to it with the exact build information: lasR commit,
 patch checksums, versions, DLL dependencies and tested QGIS versions.
 
+Earlier lasR versions remain available in their releases, e.g.
+[`lasR-0.21.4`](https://github.com/hajofuchs/pylasr-windows-wheels/releases/tag/lasR-0.21.4).
+
 ## Changes made to lasR
 
 Upstream lasR builds pylasr only with GCC/Clang. The patches in [`patches/`](patches/) make it
 build with MSVC and work inside QGIS. `build_wheel.ps1` applies them to the pinned submodule.
+The patches only touch build and portability details; lasR's algorithms are unchanged.
 
 **[`0001-msvc-portability-fixes-in-lasR-core.patch`](patches/0001-msvc-portability-fixes-in-lasR-core.patch)**
-These are platform-neutral fixes and good candidates for upstream.
 
 | File(s) | Change | Reason |
 |---|---|---|
 | `LASRcore/openmp.h`, `LASRapi/api.h` | Fallbacks for `omp_get_thread_limit()` / `omp_set_max_active_levels()` with OpenMP 2.x | MSVC's redistributable OpenMP runtime (`vcomp140`) implements OpenMP 2.0 only. The LLVM runtime (`/openmp:llvm`, `libomp140`) is not redistributable. |
 | `ipf`, `sor`, `svd`, `localmaximum`, `nnmetrics`, `rasterize`, `writelax`, `triangulate` | Signed `int64_t` loop counters in `#pragma omp parallel for` | OpenMP 2.0 requires signed loop variables |
-| `nnmetrics.cpp`, `rasterize.cpp` | `firstprivate` on a local copy instead of a class member | MSVC rejects class members in OpenMP data-sharing clauses |
 | `LASRcore/Grid.cpp` | Guard against division by zero in the overflow check | `rasterize()` with a negative resolution crashed the process on Windows |
-| `vendor/LASzip/mydefs.hpp` | No `<windows.h>` in the public header | Its `INT8`...`UINT64` typedefs collide with lasR's `AttributeType` enum |
 | `vendor/ptd/PTD.cpp`, `vendor/geophoton/chm_prep.cpp` | Missing `<string>` / `<limits>` includes | Not included transitively by MSVC's standard library |
+
+lasR 0.22.0 itself fixed two problems that needed patches for 0.21.4: `firstprivate` on class
+members in `nnmetrics.cpp`/`rasterize.cpp`, and `<windows.h>` in LASzip's `mydefs.hpp`.
 
 **[`0002-python-bindings-msvc-build-and-versioning.patch`](patches/0002-python-bindings-msvc-build-and-versioning.patch)**
 
@@ -69,9 +73,9 @@ These are platform-neutral fixes and good candidates for upstream.
 |---|---|
 | `python/CMakeLists.txt` | MSVC flags (`/bigobj /utf-8`, `NOMINMAX`, `_USE_MATH_DEFINES`); GDAL is required; no hard-coded include paths; module output path without the `Release\` subfolder; link-time optimisation off for MSVC; `PYLASR_VERSION` define |
 | `python/msvc_basetsd_guard.h` (new) | Force-included where `Python.h` and lasR headers meet: `pyconfig.h` includes `basetsd.h`, whose `INT8`...`UINT64` collide with `AttributeType` |
-| `python/setup.py`, `pyproject.toml`, `bindings.cpp` | One version source: lasR's `DESCRIPTION` (previously 0.21.0 / 0.17.4), plus an optional local label (`PYLASR_LOCAL_VERSION`). `pylasr.__version__` matches the wheel. ASCII-only build output. |
+| `python/setup.py`, `pyproject.toml`, `bindings.cpp` | One version source: lasR's `DESCRIPTION` (upstream hard-codes 0.21.0 / 0.17.4), plus an optional local label (`PYLASR_LOCAL_VERSION`). `pylasr.__version__` matches the wheel. ASCII-only build output. |
 | `python/win_data_paths.cpp` (new), `setup.py` | Optional bundling of PROJ/GDAL data for standalone wheels (`PYLASR_BUNDLE_RUNTIME_DATA`). Disabled for the QGIS wheels, which use QGIS's data. |
-| `python/tests/test_stage_results.py` | Platform-independent assertion of a GDAL error message |
+| `python/tests/test_stage_results.py` | Platform-independent assertion of a GDAL error message; accepts LASlib's new header error message (lasR 0.22 LASlib update), which upstream's test still expects in the old form |
 
 ## Building with MSVC
 
@@ -140,9 +144,9 @@ Each lasR version gets one release, tagged `lasR-<version>`, containing every wh
 
 - **Manual (wheels built and tested locally):**
   ```bat
-  python scripts\make_manifest.py --tag lasR-0.21.4 --update-readme
+  python scripts\make_manifest.py --tag lasR-0.22.0 --update-readme
   ```
-  Commit the updated README. Then create the release `lasR-0.21.4` on GitHub and upload
+  Commit the updated README. Then create the release `lasR-0.22.0` on GitHub and upload
   `dist\*.whl`, `dist\*.whl.json` and `dist\manifest.json` through the web page, which keeps the
   `+` in the file names. Afterwards check that one wheel URL from `manifest.json` downloads.
 - **CI:** push a tag `lasR-<version>`. The workflow builds the versions in `DEFAULT_PYTHON_VERSIONS`,
@@ -156,21 +160,21 @@ To collect wheels of several Python/GDAL combinations in one release, put all th
 The plugin lives in its own repository. The interface between the two is `manifest.json`:
 
 ```
-https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.21.4/manifest.json   (pinned)
+https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.22.0/manifest.json   (pinned)
 https://github.com/hajofuchs/pylasr-windows-wheels/releases/latest/download/manifest.json        (newest)
 ```
 
 ```json
 {
   "schema": 1,
-  "lasr_version": "0.21.4",
-  "lasr_commit": "b17d396966acde06f59a0970fb843a318324391a",
+  "lasr_version": "0.22.0",
+  "lasr_commit": "333b014a83121a3500053153e14cf249aaac43bd",
   "wheels": [
     {
-      "file": "pylasr-0.21.4+gdal313-cp312-cp312-win_amd64.whl",
-      "url": "https://github.com/.../pylasr-0.21.4+gdal313-cp312-cp312-win_amd64.whl",
+      "file": "pylasr-0.22.0+gdal313-cp312-cp312-win_amd64.whl",
+      "url": "https://github.com/.../pylasr-0.22.0+gdal313-cp312-cp312-win_amd64.whl",
       "sha256": "...", "python": "3.12", "gdal": "3.13", "gdal_dll": "gdal313.dll",
-      "pylasr_version": "0.21.4+gdal313", "qgis_tested": ["3.44.16"]
+      "pylasr_version": "0.22.0+gdal313", "qgis_tested": ["3.44.16"]
     }
   ]
 }

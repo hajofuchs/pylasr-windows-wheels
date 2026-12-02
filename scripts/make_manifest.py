@@ -2,7 +2,7 @@
 
 Reads the <wheel>.json build-info files written by build\\build_wheel.ps1:
 
-  python scripts/make_manifest.py --dist dist --tag lasR-0.21.4 --update-readme
+  python scripts/make_manifest.py --dist dist --tag lasR-0.22.0 --update-readme
 
 The manifest is the contract with the QGIS plugin: the plugin downloads
 https://github.com/<repo>/releases/latest/download/manifest.json (or a specific tag), picks the
