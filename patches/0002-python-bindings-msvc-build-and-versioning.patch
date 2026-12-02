@@ -1,0 +1,426 @@
+diff --git a/.gitignore b/.gitignore
+index 983c4195..b22ae866 100755
+--- a/.gitignore
++++ b/.gitignore
+@@ -17,6 +17,8 @@ bin
+ python/build
+ python/pylasr.egg-info
+ python/dist
++python/wheelhouse
++python/*.pyd
+ python/build
+ *.bak*
+ *.a
+diff --git a/python/CMakeLists.txt b/python/CMakeLists.txt
+index 155cb5b1..23ca1551 100644
+--- a/python/CMakeLists.txt
++++ b/python/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-cmake_minimum_required(VERSION 3.7)
++cmake_minimum_required(VERSION 3.15)
+ 
+ project(pylasr)
+ set(CMAKE_CXX_STANDARD 17)
+@@ -8,6 +8,13 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
+ get_filename_component(LASR_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/.. ABSOLUTE)
+ message(STATUS "LASR_SOURCE_DIR: ${LASR_SOURCE_DIR}")
+ 
++# Module version (pylasr.__version__); setup.py passes the package version
++if(NOT PYLASR_VERSION)
++  file(STRINGS "${LASR_SOURCE_DIR}/DESCRIPTION" _lasr_version_line REGEX "^Version:")
++  string(REGEX REPLACE "^Version:[ \t]*" "" PYLASR_VERSION "${_lasr_version_line}")
++endif()
++message(STATUS "pylasr version: ${PYLASR_VERSION}")
++
+ # OpenMP configuration for macOS
+ if(APPLE)
+     # We need a different approach for macOS with Apple Clang
+@@ -46,6 +53,8 @@ endif()
+ option(USE_OPENMP "Use OpenMP" ON)
+ if(USE_OPENMP)
+     if(NOT (APPLE AND (CMAKE_C_COMPILER_ID MATCHES "Clang" OR CMAKE_CXX_COMPILER_ID MATCHES "Clang")))
++        # MSVC: default runtime vcomp140.dll (OpenMP 2.0) is part of the redistributable VC++ runtime;
++        # the LLVM runtime (/openmp:llvm, libomp140) is not redistributable.
+         find_package(OpenMP)
+     endif()
+ 
+@@ -67,7 +76,12 @@ else()
+ endif()
+ 
+ # Compiler options
+-set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unknown-pragmas -Wno-unused-variable -Wno-deprecated -DNOMINMAX")
++if(MSVC)
++  add_compile_options(/bigobj /utf-8)
++  add_definitions(-DNOMINMAX -D_CRT_SECURE_NO_WARNINGS -D_USE_MATH_DEFINES)
++else()
++  set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -Wall -Wno-unknown-pragmas -Wno-unused-variable -Wno-deprecated -DNOMINMAX")
++endif()
+ 
+ # Check for link-time optimization
+ include(CheckCXXCompilerFlag)
+@@ -93,6 +107,12 @@ endif()
+ find_package(Python COMPONENTS Interpreter Development REQUIRED)
+ 
+ # Find pybind11 via CMake config (installed by pip)
++# MSVC whole-program optimization (/GL + /LTCG, enabled by pybind11 by default) miscompiled
++# OpenMP critical sections inlined across TUs into parallel regions with /openmp:llvm
++# ("OMP: Error #132: Thread identifier invalid"). pybind11 skips LTO when this is defined.
++if(MSVC AND NOT DEFINED CMAKE_INTERPROCEDURAL_OPTIMIZATION)
++  set(CMAKE_INTERPROCEDURAL_OPTIMIZATION OFF)
++endif()
+ find_package(pybind11 CONFIG)
+ 
+ # If pybind11 wasn't found via config, try adding the subdirectory
+@@ -112,16 +132,11 @@ if(NOT Python_FOUND)
+ endif()
+ 
+ # Find GDAL
+-find_package(GDAL)
+-if(GDAL_FOUND)
+-  message(STATUS "Found GDAL version: ${GDAL_VERSION}")
+-  message(STATUS "GDAL include dirs: ${GDAL_INCLUDE_DIRS}")
+-  message(STATUS "GDAL libraries: ${GDAL_LIBRARIES}")
+-  add_definitions(-DGDAL_FOUND=1)
+-else()
+-  message(STATUS "GDAL not found")
+-  add_definitions(-DGDAL_FOUND=0)
+-endif()
++find_package(GDAL REQUIRED)
++message(STATUS "Found GDAL version: ${GDAL_VERSION}")
++message(STATUS "GDAL include dirs: ${GDAL_INCLUDE_DIRS}")
++message(STATUS "GDAL libraries: ${GDAL_LIBRARIES}")
++add_definitions(-DGDAL_FOUND=1)
+ 
+ # Include directories - Updated for new API structure
+ include_directories(
+@@ -178,6 +193,7 @@ target_compile_definitions(laszip PRIVATE
+ pybind11_add_module(pylasr
+   # Core bindings
+   bindings.cpp
++  win_data_paths.cpp
+ 
+   # API implementation - NEW
+   ${LASR_SOURCE_DIR}/src/LASRapi/api.cpp
+@@ -312,13 +328,29 @@ target_compile_definitions(pylasr PRIVATE
+   NDEBUG=1
+   UNORDERED=1
+   COMPILATION_CLOSED=1
++  PYLASR_VERSION="${PYLASR_VERSION}"
+ )
++if(MSVC)
++    target_compile_options(laszip PRIVATE /wd4996 /wd4100)
++    # Translation units that include Python.h (via pybind11) together with lasR headers
++    set_source_files_properties(
++      bindings.cpp
++      ${LASR_SOURCE_DIR}/src/LASRstages/callback.cpp
++      ${LASR_SOURCE_DIR}/src/LASRcore/parser.cpp
++      PROPERTIES COMPILE_OPTIONS "/FI${CMAKE_CURRENT_SOURCE_DIR}/msvc_basetsd_guard.h"
++    )
++else()
++    target_compile_options(laszip PRIVATE -Wno-unknown-pragmas -Wno-unused-variable -Wno-deprecated)
++endif()
++
+ 
+ # Set the output directory for all platforms
+-# pybind11 will automatically add the correct suffix
++# pybind11 will automatically add the correct suffix.
++# $<1:...> prevents multi-config generators (Visual Studio) from appending Release/Debug,
++# so setup.py finds the module next to setup.py on every platform.
+ set_target_properties(pylasr PROPERTIES
+-  LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
+-  RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_SOURCE_DIR}"
++  LIBRARY_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_SOURCE_DIR}>"
++  RUNTIME_OUTPUT_DIRECTORY "$<1:${CMAKE_CURRENT_SOURCE_DIR}>"
+ )
+ 
+ # Print output information
+diff --git a/python/MANIFEST.in b/python/MANIFEST.in
+index 5e7d55de..46076f0b 100644
+--- a/python/MANIFEST.in
++++ b/python/MANIFEST.in
+@@ -1,4 +1,6 @@
+ include CMakeLists.txt
+ include bindings.cpp
++include msvc_basetsd_guard.h
++include win_data_paths.cpp
+ include export_python.cpp
+ include vendor_files.txt
+diff --git a/python/README.md b/python/README.md
+index c03b0dc8..991f63c8 100644
+--- a/python/README.md
++++ b/python/README.md
+@@ -44,6 +44,28 @@ cd python
+ python setup.py build_ext --inplace
+ ```
+ 
++### Windows wheel (MSVC + OSGeo4W)
++
++Requirements: Visual Studio 2022 Build Tools (C++ workload) and [OSGeo4W](https://trac.osgeo.org/osgeo4w/)
++with the `gdal` package and its Python. Run in a `cmd` shell:
++
++```bat
++call C:\OSGeo4W\bin\o4w_env.bat
++call "C:\Program Files (x86)\Microsoft Visual Studio\2022\BuildTools\VC\Auxiliary\Build\vcvars64.bat"
++set "CMAKE_ARGS=-DGDAL_ROOT=%OSGEO4W_ROOT%"
++cd python
++python -m pip wheel . --no-deps -w dist
++python -m pip install delvewheel
++python -m delvewheel repair --add-path "%OSGEO4W_ROOT%\bin" -w wheelhouse dist\pylasr-*.whl
++```
++
++`o4w_env.bat` sets `PROJ_DATA`, `GDAL_DATA` and `CURL_CA_BUNDLE`; the build copies these into a
++`pylasr-data` folder of the wheel, and `delvewheel` bundles GDAL, its dependencies and the OpenMP
++runtime. The repaired wheel in `wheelhouse\` therefore works without OSGeo4W. At import time the
++bundled data is used only if those environment variables are not already set.
++
++Build one wheel per Python version, using an interpreter of that version.
++
+ ## Quick Start
+ 
+ ```python
+diff --git a/python/bindings.cpp b/python/bindings.cpp
+index 5dd1b18c..1682f4b1 100644
+--- a/python/bindings.cpp
++++ b/python/bindings.cpp
+@@ -11,6 +11,8 @@
+ 
+ namespace py = pybind11;
+ 
++void configure_bundled_runtime_data(); // win_data_paths.cpp
++
+ py::dict get_stage_info(api::Pipeline pipeline) {
+     auto stages = pipeline.get_stages();
+     if (stages.size() != 1)
+@@ -77,8 +79,10 @@ static std::vector<std::string> normalize_files_arg(const py::object& files) {
+ 
+ 
+ PYBIND11_MODULE(pylasr, m) {
++    configure_bundled_runtime_data();
++
+     m.doc() = "Python bindings for LASR library - LiDAR and point cloud processing";
+-    m.attr("__version__") = "0.17.4";
++    m.attr("__version__") = PYLASR_VERSION;
+ 
+     // System information functions
+     m.def("available_threads", &api::available_threads,
+diff --git a/python/msvc_basetsd_guard.h b/python/msvc_basetsd_guard.h
+new file mode 100644
+index 00000000..a0c8955b
+--- /dev/null
++++ b/python/msvc_basetsd_guard.h
+@@ -0,0 +1,28 @@
++// Force-included (MSVC only) into translation units that include both Python.h and lasR headers.
++// pyconfig.h includes <basetsd.h>, whose INT8..UINT64 typedefs collide with the AttributeType
++// enumerators in PointSchema.h. Pull basetsd.h in first under renamed typedefs; its include guard
++// then makes the later include from pyconfig.h a no-op.
++#ifndef LASR_MSVC_BASETSD_GUARD_H
++#define LASR_MSVC_BASETSD_GUARD_H
++
++#if defined(_MSC_VER)
++#define INT8   LASR_WIN_INT8
++#define INT16  LASR_WIN_INT16
++#define INT32  LASR_WIN_INT32
++#define INT64  LASR_WIN_INT64
++#define UINT8  LASR_WIN_UINT8
++#define UINT16 LASR_WIN_UINT16
++#define UINT32 LASR_WIN_UINT32
++#define UINT64 LASR_WIN_UINT64
++#include <basetsd.h>
++#undef INT8
++#undef INT16
++#undef INT32
++#undef INT64
++#undef UINT8
++#undef UINT16
++#undef UINT32
++#undef UINT64
++#endif
++
++#endif
+diff --git a/python/pyproject.toml b/python/pyproject.toml
+index 83a48411..9c70513a 100644
+--- a/python/pyproject.toml
++++ b/python/pyproject.toml
+@@ -1,14 +1,14 @@
+ [build-system]
+-requires = ["setuptools>=64.0.0", "cmake>=3.18", "pybind11"]
++requires = ["setuptools>=77", "wheel", "cmake>=3.20", "pybind11"]
+ build-backend = "setuptools.build_meta"
+ 
+ [project]
+ name = "pylasr"
+-version = "0.21.0"
++dynamic = ["version"]
+ description = "Python bindings for LASR library - Fast Airborne LiDAR Data Processing"
+ readme = "README.md"
+ requires-python = ">=3.9"
+-license = {text = "GPL-3.0"}
++license = "GPL-3.0"
+ authors = [
+     {name = "Jean-Romain Roussel", email = "info@r-lidar.com"},
+     {name = "Alexey Grigoryev", email = "agrigoriev@gmail.com"},
+diff --git a/python/setup.py b/python/setup.py
+index cdd5336e..217cfb56 100644
+--- a/python/setup.py
++++ b/python/setup.py
+@@ -4,6 +4,7 @@ import platform
+ import shutil
+ import subprocess
+ import sys
++import pybind11
+ 
+ from setuptools import Extension, setup
+ from setuptools.command.build_ext import build_ext
+@@ -60,6 +61,7 @@ class CMakeBuild(build_ext):
+             f"-DPYTHON_EXECUTABLE={sys.executable}",
+             # Force CMake to use the Python interpreter we're building for
+             f"-DPython_ROOT_DIR={os.path.dirname(os.path.dirname(sys.executable))}",
++            '-Dpybind11_DIR=' + pybind11.get_cmake_dir(),
+             "-DCMAKE_CXX_STANDARD=17",
+             "-DCMAKE_CXX_STANDARD_REQUIRED=ON",
+             # Add visibility settings
+@@ -67,6 +69,7 @@ class CMakeBuild(build_ext):
+             "-DCMAKE_VISIBILITY_INLINES_HIDDEN=ON",
+             # Verbose output for better debugging
+             "-DCMAKE_VERBOSE_MAKEFILE=ON",
++            f"-DPYLASR_VERSION={self.distribution.get_version()}",
+         ]
+ 
+         # Add additional CMake args from environment if set
+@@ -135,6 +138,10 @@ class CMakeBuild(build_ext):
+                     shutil.copy2(source_file, dest_file)
+                 else:
+                     print(f"Source and destination are the same, skipping copy: {source_file}")
++
++            if platform.system() == "Windows" and not self.inplace and \
++                    os.environ.get("PYLASR_BUNDLE_RUNTIME_DATA", "1") != "0":
++                self.bundle_runtime_data(extdir)
+             
+             # Print the output directory content
+             print(f"\nFiles in output directory {extdir}:")
+@@ -145,9 +152,9 @@ class CMakeBuild(build_ext):
+                         # Also check if it's the right Python version
+                         expected_suffix = sysconfig.get_config_var('EXT_SUFFIX')
+                         if expected_suffix and expected_suffix in f:
+-                            print(f"    ✓ Matches expected suffix: {expected_suffix}")
++                            print(f"    [OK] Matches expected suffix: {expected_suffix}")
+                         else:
+-                            print(f"    ⚠ Expected suffix: {expected_suffix}")
++                            print(f"    [WARN] Expected suffix: {expected_suffix}")
+                     else:
+                         print(f"  {f}")
+             except FileNotFoundError:
+@@ -163,8 +170,53 @@ class CMakeBuild(build_ext):
+                     print(f.read())
+             raise RuntimeError(f"Error: {str(e)}") from e
+ 
++    @staticmethod
++    def bundle_runtime_data(extdir):
++        """Copy GDAL/PROJ runtime data next to the module so Windows wheels are self-contained.
++
++        Sources are taken from the build environment (e.g. the OSGeo4W shell). At import time
++        win_data_paths.cpp points PROJ_DATA/GDAL_DATA/CURL_CA_BUNDLE to these copies unless
++        the user already set them.
++        """
++        env = os.environ
++        sources = {
++            "proj": env.get("PROJ_DATA") or env.get("PROJ_LIB"),
++            "gdal": env.get("GDAL_DATA"),
++            "curl-ca-bundle.crt": env.get("CURL_CA_BUNDLE") or env.get("SSL_CERT_FILE"),
++        }
++        # Not a valid package name on purpose (and not ending in ".data", which pip reserves):
++        # delvewheel treats root-level directories as packages and would otherwise make this
++        # an importable module.
++        data_dir = os.path.join(extdir, "pylasr-data")
++        if os.path.isdir(data_dir):
++            shutil.rmtree(data_dir)
++        os.makedirs(data_dir)
++
++        for name, src in sources.items():
++            dest = os.path.join(data_dir, name)
++            if src and os.path.isdir(src):
++                shutil.copytree(src, dest)
++            elif src and os.path.isfile(src):
++                shutil.copy2(src, dest)
++            else:
++                print(f"[WARN] Not bundling '{name}': source not found ({src!r}). "
++                      "Set PROJ_DATA, GDAL_DATA and CURL_CA_BUNDLE for a self-contained wheel.")
++                continue
++            print(f"Bundled {src} -> {dest}")
++
++
++def read_version():
++    """lasR version from ../DESCRIPTION, plus an optional PEP 440 local label
++    (PYLASR_LOCAL_VERSION, e.g. "gdal313") identifying the binary build."""
++    description = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "DESCRIPTION")
++    with open(description, encoding="utf-8") as f:
++        version = next(line.split(":", 1)[1].strip() for line in f if line.startswith("Version:"))
++    local = os.environ.get("PYLASR_LOCAL_VERSION", "").strip()
++    return f"{version}+{local}" if local else version
++
+ 
+ setup(
++    version=read_version(),
+     ext_modules=[CMakeExtension("pylasr", sourcedir=".")],  # Explicit project root
+     cmdclass={"build_ext": CMakeBuild},
+     zip_safe=False,
+diff --git a/python/tests/test_stage_results.py b/python/tests/test_stage_results.py
+index 24ffc025..ec072ddc 100644
+--- a/python/tests/test_stage_results.py
++++ b/python/tests/test_stage_results.py
+@@ -353,7 +353,8 @@ class LasRComprehensiveTestSuite(unittest.TestCase):
+             pipeline.execute([self.test_file])
+         
+         error_msg = str(cm.exception)
+-        self.assertIn("No such file or directory", error_msg, "Error should mention directory issue")
++        # The OS reason ("No such file or directory") is only appended by GDAL on POSIX systems
++        self.assertIn("/nonexistent/path/output.tif", error_msg, "Error should mention the output path")
+     
+     def test_error_invalid_las_file_exception(self):
+         """Test that corrupted LAS files raise proper exceptions."""
+diff --git a/python/win_data_paths.cpp b/python/win_data_paths.cpp
+new file mode 100644
+index 00000000..91dcb4a1
+--- /dev/null
++++ b/python/win_data_paths.cpp
+@@ -0,0 +1,40 @@
++// Points GDAL/PROJ/curl to runtime data bundled in Windows wheels (see setup.py bundle_runtime_data).
++// Kept in its own translation unit: <windows.h> conflicts with the AttributeType enum of lasR headers.
++#ifdef _WIN32
++#include <windows.h>
++#include <cstdlib>
++#include <filesystem>
++
++static void set_env_if_unset(const wchar_t* name, const std::filesystem::path& value)
++{
++  if (_wgetenv(name) != nullptr) return;
++  if (!std::filesystem::exists(value)) return;
++  _wputenv_s(name, value.c_str());
++}
++
++void configure_bundled_runtime_data()
++{
++  HMODULE self = nullptr;
++  if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
++                          reinterpret_cast<LPCWSTR>(&configure_bundled_runtime_data), &self))
++    return;
++
++  wchar_t buffer[32768];
++  DWORD n = GetModuleFileNameW(self, buffer, sizeof(buffer) / sizeof(buffer[0]));
++  if (n == 0 || n >= sizeof(buffer) / sizeof(buffer[0])) return;
++
++  std::filesystem::path data = std::filesystem::path(buffer).parent_path() / "pylasr-data";
++  if (!std::filesystem::is_directory(data)) return;
++
++  // PROJ >= 9.1 reads PROJ_DATA, older versions PROJ_LIB
++  if (_wgetenv(L"PROJ_DATA") == nullptr && _wgetenv(L"PROJ_LIB") == nullptr)
++  {
++    set_env_if_unset(L"PROJ_DATA", data / "proj");
++    set_env_if_unset(L"PROJ_LIB", data / "proj");
++  }
++  set_env_if_unset(L"GDAL_DATA", data / "gdal");
++  set_env_if_unset(L"CURL_CA_BUNDLE", data / "curl-ca-bundle.crt");
++}
++#else
++void configure_bundled_runtime_data() {}
++#endif

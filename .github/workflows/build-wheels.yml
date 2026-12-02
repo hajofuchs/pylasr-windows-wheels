@@ -1,0 +1,125 @@
+name: Build wheels
+
+# Manual run: builds the Python versions given as input and uploads them as workflow artifacts.
+# Tag push "lasR-<version>": builds DEFAULT_PYTHON_VERSIONS and publishes a GitHub release with
+# the wheels, their build-info JSON and manifest.json.
+#
+# GDAL comes from the current OSGeo4W repository (rolling). Each wheel is labelled with the GDAL
+# minor version it was built against (+gdalXYZ). Wheels for QGIS releases with an older GDAL
+# have to be built locally against that QGIS installation (see README).
+
+on:
+  workflow_dispatch:
+    inputs:
+      python:
+        description: "Comma-separated Python versions, e.g. 3.12,3.13"
+        default: "3.12"
+  push:
+    tags: ["lasR-*"]
+
+env:
+  DEFAULT_PYTHON_VERSIONS: "3.12"
+  OSGEO4W_ROOT: C:\OSGeo4W
+
+permissions:
+  contents: write
+
+jobs:
+  matrix:
+    runs-on: ubuntu-latest
+    outputs:
+      python: ${{ steps.matrix.outputs.python }}
+    steps:
+      - id: matrix
+        shell: bash
+        run: |
+          versions="${{ github.event.inputs.python }}"
+          versions="${versions:-$DEFAULT_PYTHON_VERSIONS}"
+          echo "python=$(jq -cR 'split(",") | map(gsub("^\\s+|\\s+$"; "")) | map(select(length > 0))' <<< "$versions")" >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: matrix
+    runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ${{ fromJSON(needs.matrix.outputs.python) }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: true
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+
+      - name: Install GDAL from OSGeo4W
+        shell: pwsh
+        run: |
+          $setup = Join-Path $env:RUNNER_TEMP 'osgeo4w-setup.exe'
+          Invoke-WebRequest https://download.osgeo.org/osgeo4w/v2/osgeo4w-setup.exe -OutFile $setup
+          $p = Start-Process $setup -Wait -PassThru -ArgumentList @(
+            '-q', '-k', '-n', '-A', '-O', '-s', 'https://download.osgeo.org/osgeo4w/v2/',
+            '-R', $env:OSGEO4W_ROOT, '-l', (Join-Path $env:RUNNER_TEMP 'osgeo4w-packages'),
+            '-P', 'gdal-devel,proj-runtime-data')
+          if ($p.ExitCode -ne 0) { throw "osgeo4w-setup failed with exit code $($p.ExitCode)" }
+          if (-not (Test-Path "$env:OSGEO4W_ROOT\include\gdal_version.h")) { throw 'GDAL headers missing' }
+
+      - name: Build wheel
+        shell: pwsh
+        run: .\build\build_wheel.ps1 -OSGeo4WRoot $env:OSGEO4W_ROOT -PythonExe (Get-Command python).Source
+
+      - name: Test wheel
+        shell: pwsh
+        env:
+          PROJ_DATA: C:\OSGeo4W\share\proj
+          GDAL_DATA: C:\OSGeo4W\apps\gdal\share\gdal
+        run: |
+          $wheel = (Get-ChildItem dist -Filter 'pylasr-*.whl' | Select-Object -First 1).FullName
+          python scripts\smoke_test.py $wheel --dll-dir "$env:OSGEO4W_ROOT\bin" --suite
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-log-py${{ matrix.python }}
+          path: work/build.log
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel-py${{ matrix.python }}
+          path: |
+            dist/*.whl
+            dist/*.whl.json
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/lasR-')
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: wheel-py*
+          path: dist
+          merge-multiple: true
+      - name: Create manifest
+        run: python scripts/make_manifest.py --dist dist --repo "${{ github.repository }}" --tag "${{ github.ref_name }}"
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "${{ github.ref_name }}" > /dev/null 2>&1 || \
+            gh release create "${{ github.ref_name }}" --title "${{ github.ref_name }}" \
+              --notes "pylasr wheels for QGIS on Windows. See README for compatibility; manifest.json lists all wheels."
+          gh release upload "${{ github.ref_name }}" dist/*.whl dist/*.whl.json dist/manifest.json --clobber
+      - name: Verify asset names match manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Some upload clients turn "+" (wheel local version) into "."; the manifest URLs would break
+          gh release view "${{ github.ref_name }}" --json assets --jq '.assets[].name' | sort > assets.txt
+          jq -r '.wheels[].file' dist/manifest.json | sort > expected.txt
+          missing=$(comm -13 assets.txt expected.txt)
+          if [ -n "$missing" ]; then echo "Assets missing or renamed: $missing"; exit 1; fi

@@ -1,0 +1,252 @@
+diff --git a/src/LASRapi/api.h b/src/LASRapi/api.h
+index 30a26d2f..a9b4dfbb 100644
+--- a/src/LASRapi/api.h
++++ b/src/LASRapi/api.h
+@@ -11,6 +11,10 @@
+ 
+ #ifdef _OPENMP
+ #include <omp.h>
++#if _OPENMP < 200805 // OpenMP 2.x (MSVC's redistributable vcomp runtime) lacks these OpenMP 3.0 functions
++#define omp_get_thread_limit() omp_get_max_threads()
++#define omp_set_max_active_levels(x) omp_set_nested((x) > 1)
++#endif
+ #else
+ #define omp_get_num_threads() 1
+ #define omp_get_thread_num() 0
+diff --git a/src/LASRcore/Grid.cpp b/src/LASRcore/Grid.cpp
+index 3371d6c0..6b27f9d4 100644
+--- a/src/LASRcore/Grid.cpp
++++ b/src/LASRcore/Grid.cpp
+@@ -31,7 +31,7 @@ Grid::Grid(double xmin, double ymin, double xmax, double ymax, double res)
+   this->nrows = std::round((this->ymax-this->ymin)/yres);
+   this->ncells = ncols*nrows;
+ 
+-  if (ncols != ncells / nrows)
++  if (nrows != 0 && ncols != ncells / nrows)
+     throw std::string("Internal error: integer overflow for the number of cells in this grid."); // # nocov
+ }
+ 
+@@ -49,7 +49,7 @@ Grid::Grid(double xmin, double ymin, double xmax, double ymax, int nrows, int nc
+   this->ncols = ncols;
+   this->ncells = ncols*nrows;
+ 
+-  if (ncols != ncells / nrows)
++  if (nrows != 0 && ncols != ncells / nrows)
+     throw std::string("Internal error: integer overflow for the number of cells in this grid."); // # nocov
+ }
+ 
+@@ -262,7 +262,7 @@ std::vector<int> Grid::get_cells_dissagregated(const std::vector<int>& cells, in
+ 
+   this->ncells = ncols*nrows*nlyrs;
+ 
+-  if (ncols != ncells / nrows)
++  if (nrows != 0 && ncols != ncells / nrows)
+     throw std::string("Internal error: integer overflow for the number of cells in this grid."); // # nocov
+ }
+ 
+@@ -284,7 +284,7 @@ Grid3D::Grid3D(double xmin, double ymin, double zmin, double xmax, double ymax,
+   this->nlyrs = nlyrs;
+   this->ncells = ncols*nrows*nlyrs;
+ 
+-  if (ncols != ncells / nrows)
++  if (nrows != 0 && ncols != ncells / nrows)
+     throw std::string("Internal error: integer overflow for the number of cells in this grid."); // # nocov
+ }
+ 
+diff --git a/src/LASRcore/openmp.h b/src/LASRcore/openmp.h
+index 0c714416..5af93d9e 100644
+--- a/src/LASRcore/openmp.h
++++ b/src/LASRcore/openmp.h
+@@ -1,5 +1,9 @@
+ #ifdef _OPENMP
+ #include <omp.h>
++#if _OPENMP < 200805 // OpenMP 2.x (MSVC's redistributable vcomp runtime) lacks these OpenMP 3.0 functions
++#define omp_get_thread_limit() omp_get_max_threads()
++#define omp_set_max_active_levels(x) omp_set_nested((x) > 1)
++#endif
+ #else
+ #define omp_get_num_threads() 1
+ #define omp_get_thread_num() 0
+diff --git a/src/LASRstages/ipf.cpp b/src/LASRstages/ipf.cpp
+index bd5d615e..e14df5b1 100644
+--- a/src/LASRstages/ipf.cpp
++++ b/src/LASRstages/ipf.cpp
+@@ -19,7 +19,7 @@ bool LASRipf::process(PointCloud*& las)
+   las->build_kdtree();
+ 
+   #pragma omp parallel for num_threads(ncpu)
+-  for (unsigned int i = 0 ; i < las->npoints ; i++)
++  for (int64_t i = 0 ; i < (int64_t)las->npoints ; i++)
+   {
+     if (progress->interrupted()) continue;
+ 
+diff --git a/src/LASRstages/localmaximum.cpp b/src/LASRstages/localmaximum.cpp
+index 9e11d307..a63cf84b 100644
+--- a/src/LASRstages/localmaximum.cpp
++++ b/src/LASRstages/localmaximum.cpp
+@@ -129,7 +129,7 @@ bool LASRlocalmaximum::process(PointCloud*& las)
+ 
+ 
+   #pragma omp parallel for num_threads(ncpu)
+-  for (size_t i = 0 ; i < las->npoints ; ++i)
++  for (int64_t i = 0 ; i < (int64_t)las->npoints ; ++i)
+   {
+     if (progress->interrupted()) continue;
+ 
+diff --git a/src/LASRstages/nnmetrics.cpp b/src/LASRstages/nnmetrics.cpp
+index ac34058b..3085a026 100644
+--- a/src/LASRstages/nnmetrics.cpp
++++ b/src/LASRstages/nnmetrics.cpp
+@@ -58,8 +58,10 @@ bool LASRnnmetrics::process(PointCloud*& las)
+   if (verbose) print("Building KDtree spatial index\n");
+   las->build_kdtree();
+ 
+-  #pragma omp parallel for num_threads(ncpu) firstprivate(metrics)
+-  for (size_t i = 0 ; i < maxima.size() ; i++)
++  MetricManager local_metrics = metrics; // MSVC rejects class members in OpenMP data-sharing clauses
++
++  #pragma omp parallel for num_threads(ncpu) firstprivate(local_metrics)
++  for (int64_t i = 0 ; i < (int64_t)maxima.size() ; i++)
+   {
+     if (progress->interrupted()) continue;
+ 
+@@ -80,10 +82,10 @@ bool LASRnnmetrics::process(PointCloud*& las)
+     }
+ 
+     PointXYZAttrs pt(p.x, p.y, p.z);
+-    pt.vals.reserve(metrics.size());
+-    for (int i = 0 ; i < metrics.size() ; i++)
++    pt.vals.reserve(local_metrics.size());
++    for (int i = 0 ; i < local_metrics.size() ; i++)
+     {
+-      float val = metrics.get_metric(i, pts);
++      float val = local_metrics.get_metric(i, pts);
+       pt.vals.push_back(val);
+     }
+ 
+diff --git a/src/LASRstages/rasterize.cpp b/src/LASRstages/rasterize.cpp
+index 5633b583..477baaba 100644
+--- a/src/LASRstages/rasterize.cpp
++++ b/src/LASRstages/rasterize.cpp
+@@ -155,8 +155,10 @@ bool LASRrasterize::process(PointCloud*& las)
+   // Next calls, all touch a different cell and are thus thread safe
+   raster.set_value(0, NA_F32_RASTER, 1);
+ 
+-  #pragma omp parallel for num_threads(ncpu) firstprivate(metric_engine)
+-  for (size_t i = 0; i < n; ++i)
++  MetricManager local_metric_engine = metric_engine; // MSVC rejects class members in OpenMP data-sharing clauses
++
++  #pragma omp parallel for num_threads(ncpu) firstprivate(local_metric_engine)
++  for (int64_t i = 0; i < (int64_t)n; ++i)
+   {
+     if (progress->interrupted()) continue;
+ 
+@@ -164,9 +166,9 @@ bool LASRrasterize::process(PointCloud*& las)
+     int cell = keys[i];
+     las->query(*intervals[i], pts, &pointfilter);
+ 
+-    for (int i = 0 ; i < metric_engine.size() ; i++)
++    for (int i = 0 ; i < local_metric_engine.size() ; i++)
+     {
+-      float val = metric_engine.get_metric(i, pts);
++      float val = local_metric_engine.get_metric(i, pts);
+       raster.set_value(cell, val, i+1);
+     }
+ 
+diff --git a/src/LASRstages/sor.cpp b/src/LASRstages/sor.cpp
+index 088d3128..43b23710 100644
+--- a/src/LASRstages/sor.cpp
++++ b/src/LASRstages/sor.cpp
+@@ -21,7 +21,7 @@ bool LASRsor::process(PointCloud*& las)
+   if (verbose) print("Building KDtree spatial index\n");
+   las->build_kdtree();
+   #pragma omp parallel for num_threads(ncpu)
+-  for (unsigned int i = 0 ; i < las->npoints ; i++)
++  for (int64_t i = 0 ; i < (int64_t)las->npoints ; i++)
+   {
+     if (progress->interrupted()) continue;
+ 
+diff --git a/src/LASRstages/svd.cpp b/src/LASRstages/svd.cpp
+index c4bb9b89..35f36ba2 100644
+--- a/src/LASRstages/svd.cpp
++++ b/src/LASRstages/svd.cpp
+@@ -176,7 +176,7 @@ bool LASRsvd::process(PointCloud*& las)
+   progress->show();
+ 
+   #pragma omp parallel for num_threads(ncpu)
+-  for (size_t i = 0 ; i < las->npoints ; i++)
++  for (int64_t i = 0 ; i < (int64_t)las->npoints ; i++)
+   {
+     if (progress->interrupted()) continue;
+ 
+diff --git a/src/LASRstages/triangulate.cpp b/src/LASRstages/triangulate.cpp
+index 2d024653..0f9c7d8b 100644
+--- a/src/LASRstages/triangulate.cpp
++++ b/src/LASRstages/triangulate.cpp
+@@ -105,7 +105,7 @@ bool LASRtriangulate::interpolate(std::vector<double>& res, const Raster* raster
+ 
+   // 1. loop through the triangles, search the points inside triangle, interpolate
+   #pragma omp parallel for num_threads(ncpu)
+-  for (unsigned int i = 0 ; i < d->triangles.size() ; i+=3)
++  for (int64_t i = 0 ; i < (int64_t)d->triangles.size() ; i+=3)
+   {
+     if (progress->interrupted()) continue;
+ 
+@@ -214,7 +214,7 @@ bool LASRtriangulate::contour(std::vector<Edge>& e) const
+   bool main_thread = omp_get_thread_num() == 0;
+ 
+   #pragma omp parallel for num_threads(ncpu)
+-  for (unsigned int i = 0 ; i < d->triangles.size() ; i+=3)
++  for (int64_t i = 0 ; i < (int64_t)d->triangles.size() ; i+=3)
+   {
+     if (progress->interrupted()) continue;
+ 
+diff --git a/src/LASRstages/writelax.cpp b/src/LASRstages/writelax.cpp
+index f73b9b0b..bd5bf6f3 100644
+--- a/src/LASRstages/writelax.cpp
++++ b/src/LASRstages/writelax.cpp
+@@ -60,7 +60,7 @@ bool LASRlaxwriter::process(FileCollection*& ctg)
+   LASio lasio;
+ 
+   #pragma omp parallel for num_threads(ncpu_concurrent_files)
+-  for (size_t i = 0 ; i < files.size() ; i++)
++  for (int64_t i = 0 ; i < (int64_t)files.size() ; i++)
+   {
+     if (!success) continue;
+     std::string file = files[i].string();
+diff --git a/src/vendor/LASzip/mydefs.hpp b/src/vendor/LASzip/mydefs.hpp
+index 6fda5105..d7684286 100644
+--- a/src/vendor/LASzip/mydefs.hpp
++++ b/src/vendor/LASzip/mydefs.hpp
+@@ -265,7 +265,6 @@ inline void ENDIAN_SWAP_64(const U8* from, U8* to)
+ }
+ 
+ #if defined(_MSC_VER)
+-#include <windows.h>
+ wchar_t* UTF8toUTF16(const char* utf8);
+ #endif
+ 
+diff --git a/src/vendor/geophoton/chm_prep.cpp b/src/vendor/geophoton/chm_prep.cpp
+index 21941628..ebe641dd 100644
+--- a/src/vendor/geophoton/chm_prep.cpp
++++ b/src/vendor/geophoton/chm_prep.cpp
+@@ -24,6 +24,7 @@
+ 
+ #include <cstdlib>
+ #include <cmath>
++#include <limits>
+ 
+ namespace geophoton
+ {
+diff --git a/src/vendor/ptd/PTD.cpp b/src/vendor/ptd/PTD.cpp
+index cb0ccea8..a9f5b5f6 100644
+--- a/src/vendor/ptd/PTD.cpp
++++ b/src/vendor/ptd/PTD.cpp
+@@ -5,6 +5,7 @@
+ #include <random>
+ #include <cmath>
+ #include <chrono>
++#include <string>
+ 
+ #include "PTD.h"
+ 
