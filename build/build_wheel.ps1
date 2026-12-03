@@ -24,6 +24,10 @@
 .PARAMETER OutDir
   Output folder for the wheel and its build-info JSON. Default: dist\
 
+.PARAMETER BuildNumber
+  Rebuild of the same lasR version with changed patches: 2 gives pylasr-<version>+gdalXYZ.2-...
+  Default 1 (no suffix).
+
 .EXAMPLE
   .\build\build_wheel.ps1 -OSGeo4WRoot C:\OSGeo4W
 #>
@@ -31,7 +35,8 @@
 param(
   [string]$OSGeo4WRoot = $env:OSGEO4W_ROOT,
   [string]$PythonExe,
-  [string]$OutDir
+  [string]$OutDir,
+  [ValidateRange(1, 999)][int]$BuildNumber = 1
 )
 
 $ErrorActionPreference = 'Stop'
@@ -99,6 +104,7 @@ foreach ($k in 'MAJOR', 'MINOR', 'REV') {
 }
 $gdalDll = 'gdal{0}{1:D2}.dll' -f $gdal.MAJOR, $gdal.MINOR
 $localLabel = 'gdal{0}{1:D2}' -f $gdal.MAJOR, $gdal.MINOR
+if ($BuildNumber -gt 1) { $localLabel = "$localLabel.$BuildNumber" }
 
 # --- Prepare sources --------------------------------------------------------------------------
 

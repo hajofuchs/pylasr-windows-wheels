@@ -81,10 +81,20 @@ index bd5d615e..e14df5b1 100644
      if (progress->interrupted()) continue;
  
 diff --git a/src/LASRstages/localmaximum.cpp b/src/LASRstages/localmaximum.cpp
-index 45775291..c4617286 100644
+index 45775291..4e6d10ac 100644
 --- a/src/LASRstages/localmaximum.cpp
 +++ b/src/LASRstages/localmaximum.cpp
-@@ -173,7 +173,7 @@ bool LASRlocalmaximum::process(PointCloud*& las)
+@@ -8,7 +8,8 @@
+ LASRlocalmaximum::LASRlocalmaximum()
+ {
+   this->use_raster = false;
+-  this->counter = std::make_shared<unsigned int>(0);
++  // IDs start at 1: region_growing writes the ID into the crowns raster, where 0 means "no tree"
++  this->counter = std::make_shared<unsigned int>(1);
+   this->unicity_table = std::make_shared<std::unordered_map<uint64_t, unsigned int>>();
+   this->attribute = "";
+ }
+@@ -173,7 +174,7 @@ bool LASRlocalmaximum::process(PointCloud*& las)
  
  
    #pragma omp parallel for num_threads(ncpu)
@@ -93,6 +103,23 @@ index 45775291..c4617286 100644
    {
      if (progress->interrupted()) continue;
  
+@@ -233,10 +234,12 @@ bool LASRlocalmaximum::process(PointCloud*& las)
+       #pragma omp critical(assign_lm_ids)
+       {
+         // If the point is in the buffer we must guarantee it will be assigned the same ID the next
+-        // time we meet it. FID is a 64 bit geographic ID that is guaranteed to be unique. But we need
+-        // a 32 bit ID so we have a correspondence table. X and Y are cast to unsigned 32 bit
+-        // first: a negative Y would otherwise be sign-extended and overwrite the X half.
+-        uint64_t FID = ((uint64_t)(uint32_t)pp.get_X() << 32) | (uint64_t)(uint32_t)pp.get_Y();
++        // time we meet it. The key is built from the coordinates rounded to 1 mm, not from the
++        // integer X/Y: a CHM converted to a point cloud gets an integer origin per chunk, so the
++        // same cell had different integer coordinates (and IDs) in neighbouring chunks. 32 bits per
++        // axis keep keys unique for points less than 4294 km apart.
++        uint64_t FID = ((uint64_t)(uint32_t)std::llround(pp.get_x() * 1000.0) << 32) |
++                       (uint64_t)(uint32_t)std::llround(pp.get_y() * 1000.0);
+         auto it = unicity_table->find(FID);
+ 
+         PointLAS plas;
 diff --git a/src/LASRstages/nnmetrics.cpp b/src/LASRstages/nnmetrics.cpp
 index d0e11900..62d2ed2f 100644
 --- a/src/LASRstages/nnmetrics.cpp

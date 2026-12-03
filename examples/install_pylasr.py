@@ -25,7 +25,7 @@ from qgis.PyQt.QtNetwork import QNetworkRequest
 
 # Pin a release tag for reproducible plugin versions; ".../releases/latest/download/manifest.json"
 # always points to the newest release.
-MANIFEST_URL = "https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.22.0/manifest.json"
+MANIFEST_URL = "https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.22.0-2/manifest.json"
 
 
 class PylasrInstallError(RuntimeError):
