@@ -17,6 +17,10 @@
   QGIS/OSGeo4W installation providing GDAL headers and import library (OSGeo4W packages "gdal"
   and "gdal-devel"). Default: $env:OSGEO4W_ROOT or common install locations.
 
+.PARAMETER GdalRoot
+  Folder with GDAL headers (include\) and import library (lib\) if -OSGeo4WRoot has none, e.g. a
+  standalone QGIS installation. Create it with build\get_gdal_sdk.ps1. Default: -OSGeo4WRoot.
+
 .PARAMETER PythonExe
   Python used for the build (CI). Default: the Python of the OSGeo4W installation. Its minor
   version determines the wheel's Python tag and must match the target QGIS.
@@ -30,10 +34,15 @@
 
 .EXAMPLE
   .\build\build_wheel.ps1 -OSGeo4WRoot C:\OSGeo4W
+
+.EXAMPLE
+  .\build\get_gdal_sdk.ps1 -QgisRoot "C:\Program Files\QGIS 3.40.8"
+  .\build\build_wheel.ps1 -OSGeo4WRoot "C:\Program Files\QGIS 3.40.8" -GdalRoot sdk\gdal-devel-3.11.0-1
 #>
 [CmdletBinding()]
 param(
   [string]$OSGeo4WRoot = $env:OSGEO4W_ROOT,
+  [string]$GdalRoot,
   [string]$PythonExe,
   [string]$OutDir,
   [ValidateRange(1, 999)][int]$BuildNumber = 1
@@ -84,9 +93,11 @@ if (-not $OSGeo4WRoot) {
   if (-not $OSGeo4WRoot) { throw 'No QGIS/OSGeo4W installation with GDAL headers found. Pass -OSGeo4WRoot.' }
 }
 $OSGeo4WRoot = (Resolve-Path $OSGeo4WRoot).Path
-$gdalVersionHeader = Join-Path $OSGeo4WRoot 'include\gdal_version.h'
+if (-not $GdalRoot) { $GdalRoot = $OSGeo4WRoot }
+$GdalRoot = (Resolve-Path $GdalRoot).Path
+$gdalVersionHeader = Join-Path $GdalRoot 'include\gdal_version.h'
 if (-not (Test-Path $gdalVersionHeader)) {
-  throw "GDAL headers not found in $OSGeo4WRoot\include. Install the OSGeo4W package 'gdal-devel'."
+  throw "GDAL headers not found in $GdalRoot\include. Install the OSGeo4W package 'gdal-devel' or use build\get_gdal_sdk.ps1 and -GdalRoot."
 }
 
 $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -103,6 +114,9 @@ foreach ($k in 'MAJOR', 'MINOR', 'REV') {
   $gdal[$k] = [int][regex]::Match($header, "#\s*define\s+GDAL_VERSION_$k\s+(\d+)").Groups[1].Value
 }
 $gdalDll = 'gdal{0}{1:D2}.dll' -f $gdal.MAJOR, $gdal.MINOR
+if (-not (Test-Path (Join-Path $OSGeo4WRoot "bin\$gdalDll"))) {
+  throw "GDAL headers are version $($gdal.MAJOR).$($gdal.MINOR), but $OSGeo4WRoot\bin has no $gdalDll"
+}
 $localLabel = 'gdal{0}{1:D2}' -f $gdal.MAJOR, $gdal.MINOR
 if ($BuildNumber -gt 1) { $localLabel = "$localLabel.$BuildNumber" }
 
@@ -133,6 +147,9 @@ if ($PythonExe) {
   $PythonExe = (Resolve-Path $PythonExe).Path
   $pythonSetup = @("set `"PATH=$(Split-Path $PythonExe);%PATH%`"", "set `"PY=$PythonExe`"")
 } else {
+  if (-not (Get-ChildItem (Join-Path $OSGeo4WRoot 'apps\Python3*\include\Python.h') -ErrorAction SilentlyContinue)) {
+    throw "The Python of $OSGeo4WRoot has no headers (standalone QGIS installers omit them). Pass -PythonExe with any 64-bit CPython of the same minor version, e.g. from an OSGeo4W installation or python.org."
+  }
   # o4w_env.bat resets PATH, so it has to run before vcvars64.bat
   $pythonSetup = @("call `"$OSGeo4WRoot\bin\o4w_env.bat`" >nul", 'set "PY=python"')
 }
@@ -154,13 +171,13 @@ if ($info.Output -match '--build-constraint') {
 }
 
 Write-Host "lasR $lasrVersion ($lasrCommit)"
-Write-Host "Python $pythonFull, GDAL $($gdal.MAJOR).$($gdal.MINOR).$($gdal.REV) from $OSGeo4WRoot, MSVC $msvcVersion"
+Write-Host "Python $pythonFull, GDAL $($gdal.MAJOR).$($gdal.MINOR).$($gdal.REV) from $GdalRoot, MSVC $msvcVersion"
 
 $raw = Join-Path $work 'raw'
 Remove-Item -Recurse -Force $raw, (Join-Path $lasr 'python\build') -ErrorAction SilentlyContinue
 $log = Join-Path $work 'build.log'
 $build = Invoke-Batch 'build' ($envLines + @(
-  "set `"CMAKE_ARGS=-DGDAL_ROOT=$OSGeo4WRoot`"",
+  "set `"CMAKE_ARGS=-DGDAL_ROOT=$GdalRoot`"",
   "set PYLASR_LOCAL_VERSION=$localLabel",
   'set PYLASR_BUNDLE_RUNTIME_DATA=0',
   'set PYTHONIOENCODING=utf-8',

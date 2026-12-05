@@ -23,6 +23,7 @@ Release `lasR-0.22.0-2`: lasR 0.22.0 ([`333b014`](https://github.com/r-lidar/las
 
 | Wheel | Python | GDAL (DLL) | Tested with QGIS | Built with | SHA256 |
 |---|---|---|---|---|---|
+| [`pylasr-0.22.0+gdal311.2-cp312-cp312-win_amd64.whl`](https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.22.0-2/pylasr-0.22.0%2Bgdal311.2-cp312-cp312-win_amd64.whl) | 3.12 | 3.11 (`gdal311.dll`) | 3.40.8 | Python 3.12.16, GDAL 3.11.0, MSVC 14.44.35207 | `3bd18f95cd9d71cc…` |
 | [`pylasr-0.22.0+gdal313.2-cp312-cp312-win_amd64.whl`](https://github.com/hajofuchs/pylasr-windows-wheels/releases/download/lasR-0.22.0-2/pylasr-0.22.0%2Bgdal313.2-cp312-cp312-win_amd64.whl) | 3.12 | 3.13 (`gdal313.dll`) | 3.44.16 | Python 3.12.16, GDAL 3.13.3, MSVC 14.44.35207 | `99bd4ec30b57424c…` |
 <!-- wheels:end -->
 
@@ -34,6 +35,7 @@ marks a rebuild of the same lasR version with changed patches; its release is ta
 | QGIS release tested | Python | GDAL | PROJ |
 |---|---|---|---|
 | 3.44.16 LTR (OSGeo4W) | 3.12.16 | 3.13.3 | 9.8.1 |
+| 3.40.8 LTR (standalone installer `QGIS-OSGeo4W-3.40.8-1.msi`) | 3.12.11 | 3.11.0 | 9.6.2 |
 
 ## Reference versions of the current build
 
@@ -138,6 +140,19 @@ another QGIS release:
 - **Locally (recommended):** install that QGIS with OSGeo4W, plus `gdal-devel`, in its own folder,
   then run `build\build_wheel.bat -OSGeo4WRoot <that folder>`. Python, GDAL and the QGIS version are
   detected automatically, and the wheel gets the right tags. Test it with `build\test_in_qgis.bat`.
+- **Older QGIS release or standalone installer (`.msi`):** OSGeo4W's `osgeo4w-setup.exe` only
+  installs the *current* package versions, but the server keeps every old package. Install the
+  QGIS release with its standalone installer (e.g. `QGIS-OSGeo4W-3.40.8-1.msi` from
+  <https://download.qgis.org/downloads/>), then let `get_gdal_sdk.bat` download the `gdal-devel`
+  package of exactly the GDAL that QGIS ships (read from its `etc\setup\installed.db`) into `sdk\`.
+  The installer omits Python's headers, so build with any CPython of the same minor version:
+  ```bat
+  build\get_gdal_sdk.bat -QgisRoot "C:\Program Files\QGIS 3.40.8"
+  build\build_wheel.bat -OSGeo4WRoot "C:\Program Files\QGIS 3.40.8" -GdalRoot sdk\gdal-devel-3.11.0-1 ^
+      -PythonExe C:\OSGeo4W\apps\Python312\python.exe -BuildNumber 2
+  build\test_in_qgis.bat -OSGeo4WRoot "C:\Program Files\QGIS 3.40.8" -Gui
+  ```
+  The QGIS installation is not modified.
 - **Different Python, same GDAL:** pass any CPython of the target minor version, e.g.
   `build\build_wheel.bat -OSGeo4WRoot C:\OSGeo4W -PythonExe C:\Python313\python.exe`. Only the
   GDAL headers and import library are taken from OSGeo4W.
@@ -230,6 +245,7 @@ If a patch no longer applies, rebase it:
 lasR/                       upstream lasR (git submodule, pinned commit)
 patches/                    MSVC/QGIS changes applied to lasR at build time
 build/build_wheel.ps1|.bat  build script
+build/get_gdal_sdk.ps1|.bat GDAL headers/import library matching a QGIS installation (-> sdk/)
 build/test_in_qgis.bat      test in QGIS (wrapper for scripts/test_in_qgis.ps1)
 build/build-constraints.txt pinned build dependencies
 scripts/smoke_test.py       wheel test (QGIS, QGIS Python or plain Python)
