@@ -265,3 +265,4 @@ Python and the MSVC runtime are not included; they are provided by QGIS.
 This is an unofficial build. Report problems with the lasR algorithms upstream at
 [r-lidar/lasR](https://github.com/r-lidar/lasR/issues) and problems with these wheels in this
 repository.
+© HAWK Forest Monitoring Lab (Hans Fuchs)
